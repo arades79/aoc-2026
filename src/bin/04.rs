@@ -13,6 +13,56 @@ fn check(damaged_barcode: &str, repaired_barcode: &str) -> bool {
     true
 }
 
+fn shortest_fast(damaged_barcode_raw: &str) -> u64 {
+    let damaged_barcode = damaged_barcode_raw.as_bytes();
+    let length = damaged_barcode.len();
+    'iteration: for index in 1..length {
+        let mut instructions = damaged_barcode[0..index].to_vec();
+        for (unk_index, _) in instructions
+            .clone()
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, b)| *b == b'?')
+        {
+            let replacement = damaged_barcode
+                .iter()
+                .copied()
+                .skip(unk_index)
+                .step_by(index)
+                .filter(|b| *b != b'?')
+                .next()
+                .unwrap_or(b'r');
+            instructions[unk_index] = replacement;
+        }
+        let debug_instructions = String::from_utf8_lossy_owned(
+            instructions
+                .iter()
+                .copied()
+                .cycle()
+                .take(length)
+                .collect::<Vec<_>>(),
+        );
+        // println!("\nChecking barcode...\n{damaged_barcode_raw}\n{debug_instructions}");
+        for check_index in 0..length {
+            let instruction_index = check_index % instructions.len();
+            match (
+                instructions[instruction_index],
+                damaged_barcode[check_index],
+            ) {
+                (a, b) if a == b => (),
+                (_, b'?') => (),
+                _ => {
+                    // println!("{}^ validation failed here", " ".repeat(check_index));
+                    continue 'iteration; // failed, add another character
+                }
+            }
+        }
+        return instructions.len() as u64;
+    }
+    length as u64
+}
+
 const BARCODE_CHARS: [&str; 6] = ["r", "o", "y", "g", "b", "v"];
 
 fn generate_possible_barcodes(damaged_barcode: &str) -> Vec<String> {
@@ -23,7 +73,7 @@ fn generate_possible_barcodes(damaged_barcode: &str) -> Vec<String> {
     {
         let mut new_barcodes = vec![];
         for barcode in barcodes {
-            if let Some(idx) = barcode.find('?') {
+            if let Some(_idx) = barcode.find('?') {
                 for c in BARCODE_CHARS {
                     new_barcodes.push(barcode.replacen('?', c, 1));
                 }
@@ -61,7 +111,8 @@ pub fn part_one(input: &str) -> Option<u64> {
 
 pub fn part_two(input: &str) -> Option<u64> {
     let barcode = input.replace('\n', "");
-    let shortest = shortest_instruction(barcode.trim());
+    // print!("{}", barcode.len());
+    let shortest = shortest_fast(barcode.trim());
     Some(shortest as u64)
 }
 
