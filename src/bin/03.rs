@@ -1,5 +1,7 @@
 use std::collections::BTreeSet;
 
+use itertools::Itertools;
+
 advent_of_code::solution!(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -54,7 +56,29 @@ pub fn part_one(input: &str) -> Option<u64> {
 }
 
 pub fn part_two(input: &str) -> Option<u64> {
-    None
+    let tree_map = TreeMap::parse(input);
+    let mut found_squares = BTreeSet::new();
+    for [tree1, tree2] in tree_map.trees.iter().array_combinations() {
+        let delta = (
+            tree2.1 as i64 - tree1.1 as i64,
+            tree1.0 as i64 - tree2.0 as i64,
+        );
+        let tree3 = XY(
+            (tree1.0 as i64 + delta.0) as usize,
+            (tree1.1 as i64 + delta.1) as usize,
+        );
+        let tree4 = XY(
+            (tree2.0 as i64 + delta.0) as usize,
+            (tree2.1 as i64 + delta.1) as usize,
+        );
+
+        if tree_map.trees.contains(&tree3) && tree_map.trees.contains(&tree4) {
+            let mut square = [*tree1, *tree2, tree3, tree4];
+            square.sort();
+            found_squares.insert(square);
+        }
+    }
+    Some(found_squares.len() as u64)
 }
 
 #[cfg(test)]
@@ -69,7 +93,9 @@ mod tests {
 
     #[test]
     fn test_part_two() {
-        let result = part_two(&advent_of_code::template::read_file("examples", DAY));
-        assert_eq!(result, None);
+        let result = part_two(&advent_of_code::template::read_file_part(
+            "examples", DAY, 2,
+        ));
+        assert_eq!(result, Some(5));
     }
 }
