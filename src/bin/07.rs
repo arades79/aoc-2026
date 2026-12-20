@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use winnow::{
     Parser,
@@ -8,7 +8,7 @@ use winnow::{
 
 advent_of_code::solution!(7);
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Direction<'a> {
     At(i64, i64),
     From(i64, i64, &'a str),
@@ -16,7 +16,7 @@ enum Direction<'a> {
     Extends(&'a str, &'a str),
 }
 
-type DirectionGraph<'a> = HashMap<&'a str, Vec<Direction<'a>>>;
+type DirectionGraph<'a> = HashMap<&'a str, HashSet<Direction<'a>>>;
 
 fn direction<'a>(input: &mut &'a str) -> winnow::Result<(&'a str, Direction<'a>)> {
     let rel_zero_safe_dec_int = || alt((dec_int, "+0".map(|_| 0), "-0".map(|_| 0)));
@@ -47,105 +47,89 @@ fn parse_input<'a>(input: &'a str) -> DirectionGraph<'a> {
             .inspect_err(|e| println!("Error:\n{e}"))
             .unwrap()
     }) {
-        graph.entry(name).or_default().push(direction);
+        graph.entry(name).or_default().insert(direction);
     }
     graph
 }
 
-fn resolve_missing_id<'a>(
-    id: &str,
-    directions: &DirectionGraph<'a>,
-    exclude: &[&str],
-) -> Vec<Direction<'a>> {
-    let reversible = |from_id: &str, direction| {
-        !exclude.contains(&from_id)
-            && match direction {
-                Direction::At(_, _) => false,
-                Direction::From(_, _, other_id) => id == other_id,
-                Direction::Between(other_id1, other_id2) => {
-                    (other_id1 == id && !exclude.contains(&other_id2))
-                        || (other_id2 == id && !exclude.contains(&other_id2))
-                }
-                Direction::Extends(from_id, to_id) => {
-                    (id == from_id && !exclude.contains(&to_id))
-                        || (id == to_id && !exclude.contains(&from_id))
-                }
+fn add_inverse_directions(directions: &mut DirectionGraph) {
+    let mut inversions = Vec::new();
+    for (source_id, direction) in directions
+        .iter()
+        .map(|(k, v)| v.into_iter().copied().map(|d| (*k, d)))
+        .flatten()
+    {
+        match direction {
+            Direction::At(_, _) => (),
+            Direction::From(rx, ry, id) => {
+                inversions.push((id, Direction::From(-rx, -ry, source_id)));
             }
-    };
-    let mut synthetic_directions = Vec::new();
-    for (ref_name, ref_directions) in directions.iter().filter(|(from_id, directions)| {
-        // println!("Seeing if direction {directions:?} for id {from_id} contains {id}");
-        directions
-            .iter()
-            .any(|direction| reversible(*from_id, *direction))
-    }) {
-        for direction in ref_directions {
-            if !reversible(*ref_name, *direction) {
-                continue;
+            Direction::Between(start_id, end_id) => {
+                inversions.push((end_id, Direction::Extends(start_id, source_id)));
+                inversions.push((start_id, Direction::Extends(end_id, source_id)));
             }
-            let reversed = match direction {
-                Direction::At(_, _) => continue,
-                Direction::From(rx, ry, _) => Direction::From(-*rx, -*ry, *ref_name),
-                Direction::Between(side_a, side_b) => {
-                    let from = if *side_a == id { side_b } else { side_a };
-                    Direction::Extends(*from, *ref_name)
-                }
-                Direction::Extends(_, _) => todo!(),
-            };
-            synthetic_directions.push(reversed)
-        }
+            Direction::Extends(start_id, mid_id) => {
+                inversions.push((mid_id, Direction::Between(start_id, source_id)));
+                inversions.push((start_id, Direction::Extends(source_id, mid_id)));
+            }
+        };
     }
-    synthetic_directions
+    for (id, direction) in inversions.into_iter() {
+        directions.entry(id).or_default().insert(direction);
+    }
 }
 
 fn resolve(id: &'static str, directions: &mut DirectionGraph) -> (i64, i64) {
     let mut coords = HashMap::new();
     let mut ids = VecDeque::new();
-    let mut checked_ids = vec![];
+    ids.push_back(id);
+    let mut dead_ids = vec![];
     loop {
         if let Some(coord) = coords.get(id) {
             return *coord;
         }
         println!("Need to find ids {ids:?}");
-        let current_id = ids.pop_front().unwrap_or(id);
+        let current_id = ids.back().copied().expect("Nowhere else to look!");
         println!("Looking for {current_id}");
         let instructions = directions
             .get(current_id)
             .cloned()
-            .or_else(|| {
-                println!("{current_id} is not in map, attempting to find an alternative...");
-                let resolved_instructions =
-                    resolve_missing_id(current_id, directions, ids.make_contiguous());
-                println!("{resolved_instructions:?}");
-                directions.insert(current_id, resolved_instructions.clone());
-                Some(resolved_instructions)
-            })
             .expect("Couldn't find an ID!");
+        if instructions.is_empty() {
+            ids.pop_back();
+            dead_ids.push(current_id);
+        }
         println!("{current_id} has directions {instructions:?}");
+        let mut productive = false;
         'directions: for instruction in instructions {
             println!("Following instruction {instruction:?}");
             let resolved = match instruction {
                 Direction::At(x, y) => (x, y),
                 Direction::From(x, y, next_id) => {
                     let Some((rx, ry)) = coords.get(next_id) else {
-                        if !ids.contains(&next_id) {
+                        if !ids.contains(&next_id) && !dead_ids.contains(&next_id) {
                             ids.push_back(next_id);
+                            productive = true;
                         }
                         continue 'directions;
                     };
+                    productive = true;
                     (x + rx, y + ry)
                 }
                 Direction::Between(next_id_1, next_id_2) => {
                     if let Some((x1, y1)) = coords.get(next_id_1)
                         && let Some((x2, y2)) = coords.get(next_id_2)
                     {
+                        productive = true;
                         ((x1 + x2) / 2, (y1 + y2) / 2)
                     } else {
-                        if !ids.contains(&next_id_1) {
+                        if !ids.contains(&next_id_1) && !dead_ids.contains(&next_id_1) {
                             ids.push_back(next_id_1);
+                            productive = true;
                         }
-                        if !ids.contains(&next_id_2) {
+                        if !ids.contains(&next_id_2) && !dead_ids.contains(&next_id_2) {
                             ids.push_back(next_id_2);
+                            productive = true;
                         }
                         continue 'directions;
                     }
@@ -154,14 +138,17 @@ fn resolve(id: &'static str, directions: &mut DirectionGraph) -> (i64, i64) {
                     if let Some((x1, y1)) = coords.get(from_id)
                         && let Some((x2, y2)) = coords.get(to_id)
                     {
+                        productive = true;
                         let (rx, ry) = (x1 - x2, y1 - y2);
                         (x2 + rx, y2 + ry)
                     } else {
-                        if !ids.contains(&from_id) {
+                        if !ids.contains(&from_id) && !dead_ids.contains(&from_id) {
                             ids.push_back(from_id);
+                            productive = true;
                         }
-                        if !ids.contains(&to_id) {
+                        if !ids.contains(&to_id) && !dead_ids.contains(&to_id) {
                             ids.push_back(to_id);
+                            productive = true;
                         }
                         continue 'directions;
                     }
@@ -169,8 +156,12 @@ fn resolve(id: &'static str, directions: &mut DirectionGraph) -> (i64, i64) {
             };
             println!("{current_id} is at {resolved:?}");
             coords.insert(current_id, resolved);
+            ids.retain(|retain_id| *retain_id != current_id);
         }
-        checked_ids.push(current_id);
+        if !productive {
+            dead_ids.push(current_id);
+            ids.retain(|retain_id| *retain_id != current_id);
+        }
     }
 }
 
@@ -183,10 +174,10 @@ pub fn part_one(input: &str) -> Option<String> {
 
 pub fn part_two(input: &str) -> Option<String> {
     let mut directions = parse_input(input);
+    add_inverse_directions(&mut directions);
     let (x, y) = resolve("X", &mut directions);
     let coord_str = format!("{x},{y}");
     Some(coord_str)
-    // None
 }
 
 #[cfg(test)]
